@@ -347,4 +347,7 @@ with gr.Blocks(title="Chatterbox Long-Form TTS") as demo:
 
 
 if __name__ == "__main__":
-    demo.queue().launch(server_name="127.0.0.1", server_port=7860)
+    demo.queue(
+        max_size=50,
+        default_concurrency_limit=1,
+    ).launch(share=True)
