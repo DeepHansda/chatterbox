@@ -71,6 +71,9 @@ def split_sentence(s, limit):
 
 def chunk_text(text, limit):
     """Return [(chunk, ends_paragraph)]. Blank lines mark paragraphs."""
+    if len(text.strip()) < 300:  # short text goes through in one piece
+        whole = " ".join(text.split())
+        return [(whole, True)] if whole else []
     chunks = []
     for para in re.split(r"\n\s*\n", text.strip()):
         para = " ".join(para.split())
