@@ -70,27 +70,33 @@ def split_sentence(s, limit):
 
 
 def chunk_text(text, limit):
-    """Return [(chunk, ends_paragraph)]. Blank lines mark paragraphs."""
-    if len(text.strip()) < 300:  # short text goes through in one piece
-        whole = " ".join(text.split())
-        return [(whole, True)] if whole else []
+    """Split text into chunks up to `limit` characters, respecting sentences."""
+    text = text.strip()
+    if not text:
+        return []
     chunks = []
-    for para in re.split(r"\n\s*\n", text.strip()):
+    for para in re.split(r"\n\s*\n", text):
         para = " ".join(para.split())
+        if not para:
+            continue
         sentences = re.findall(
             r".+?(?:[.!?…।॥]+[\"'”’)\]]*(?=\s|$)|[。！？]|$)", para)
-        cur, found = "", []
+        cur = ""
         for sentence in sentences:
             for piece in split_sentence(sentence.strip(), limit):
                 if cur and len(cur) + len(piece) + 1 > limit:
-                    found.append(cur)
+                    chunks.append(cur)
                     cur = piece
                 else:
                     cur = f"{cur} {piece}".strip()
         if cur:
-            found.append(cur)
-        chunks += [(c, i == len(found) - 1) for i, c in enumerate(found)]
+            chunks.append(cur)
     return chunks
+
+
+def count_words(t):
+    words = len(t.split()) if t else 0
+    return f"**Words:** {words}"
 
 
 def set_seed(seed):
@@ -119,16 +125,17 @@ def generate_chunk(model, text, kwargs, seed, retries=2):
     return best
 
 
-def synthesize(text, txt_file, ref, model_name, lang, limit, gap, para_gap,
+def synthesize(text, txt_file, ref, model_name, lang, limit, gap,
                temperature, exaggeration, cfg, seed, fmt, progress=gr.Progress()):
     if txt_file:
         text = Path(txt_file).read_text(encoding="utf-8-sig")
     chunks = chunk_text(text or "", int(limit))
     if not chunks:
         raise gr.Error("Paste some text or upload a .txt file.")
-    seed = int(seed) or random.randint(1, 10**9)
+    seed = int(seed or 0) or random.randint(1, 10**9)
 
     progress(0, desc="Loading model (first run downloads weights)")
+    yield None, None, "Loading model..."
     model, default_voice = load_model(model_name)
     turbo = model_name.startswith(("Turbo", "Nano"))
     model.conds = default_voice
@@ -150,8 +157,9 @@ def synthesize(text, txt_file, ref, model_name, lang, limit, gap, para_gap,
     out = WORK / f"longform_{int(time.time())}.{fmt}"
     start = time.time()
     with sf.SoundFile(out, "w", model.sr, 1, format=fmt.upper()) as f:
-        for i, (chunk, para_end) in enumerate(chunks):
+        for i, chunk in enumerate(chunks):
             progress(i / len(chunks), desc=f"Chunk {i + 1}/{len(chunks)}")
+            yield None, None, f"Generating chunk {i + 1}/{len(chunks)}..."
             key = repr((model_name, ref_id, sorted(kwargs.items()), seed, i, chunk))
             cache = WORK / (hashlib.sha1(key.encode()).hexdigest() + ".npy")
             if cache.exists():  # lets a failed or stopped run resume
@@ -165,13 +173,12 @@ def synthesize(text, txt_file, ref, model_name, lang, limit, gap, para_gap,
                 wav[:fade] *= np.linspace(0, 1, fade)
                 wav[-fade:] *= np.linspace(1, 0, fade)
             f.write(wav)
-            if i < len(chunks) - 1:
-                pause = para_gap if para_end else gap
-                f.write(np.zeros(int(model.sr * pause), dtype=np.float32))
+            if i < len(chunks) - 1 and gap > 0:
+                f.write(np.zeros(int(model.sr * gap), dtype=np.float32))
 
     info = (f"{len(chunks)} chunks, done in {time.time() - start:.0f} s. "
             f"Seed {seed} (reuse it to resume or reproduce).")
-    return str(out), str(out), info
+    yield str(out), str(out), info
 
 
 with gr.Blocks(title="Chatterbox Longform") as demo:
@@ -179,20 +186,22 @@ with gr.Blocks(title="Chatterbox Longform") as demo:
     with gr.Row():
         with gr.Column():
             text = gr.Textbox(label="Script", lines=14,
-                              placeholder="Blank lines become longer pauses.")
+                              placeholder="Paste your script here.")
+            word_count = gr.Markdown("**Words:** 0")
             txt_file = gr.File(label="Or upload .txt (overrides the box)",
                                file_types=[".txt"], type="filepath")
             ref = gr.Audio(label="Reference voice (10 s clean clip, optional)", type="filepath")
+            with gr.Group():
+                exaggeration = gr.Slider(0.25, 2, 0.5, step=0.05,
+                                         label="Exaggeration (Original/Multilingual)")
+                cfg = gr.Slider(0.2, 1, 0.5, step=0.05,
+                                label="CFG weight (Original/Multilingual)")
             with gr.Accordion("Settings", open=False):
                 model_name = gr.Dropdown(MODELS, value=MODELS[0], label="Model")
                 lang = gr.Dropdown(LANGS, value="en", label="Language (Multilingual only)")
                 limit = gr.Slider(100, 500, 300, step=10, label="Max characters per chunk")
                 gap = gr.Slider(0, 1, 0.2, step=0.05, label="Pause between chunks (s)")
-                para_gap = gr.Slider(0, 3, 0.7, step=0.1, label="Pause between paragraphs (s)")
                 temperature = gr.Slider(0.1, 1.5, 0.8, step=0.05, label="Temperature")
-                exaggeration = gr.Slider(0.25, 2, 0.5, step=0.05,
-                                         label="Exaggeration (Original/Multilingual)")
-                cfg = gr.Slider(0.2, 1, 0.5, step=0.05, label="CFG weight (Original/Multilingual)")
                 seed = gr.Number(0, precision=0, label="Seed (0 = random)")
                 fmt = gr.Radio(["wav", "mp3"], value="wav", label="Format")
             run = gr.Button("Generate", variant="primary")
@@ -202,9 +211,20 @@ with gr.Blocks(title="Chatterbox Longform") as demo:
             download = gr.File(label="Download")
             status = gr.Textbox(label="Status", lines=3)
 
-    job = run.click(synthesize, [text, txt_file, ref, model_name, lang, limit, gap, para_gap,
-                                 temperature, exaggeration, cfg, seed, fmt],
-                    [audio, download, status])
+    text.change(count_words, inputs=text, outputs=word_count, show_progress="hidden")
+    txt_file.change(
+        lambda f: count_words(Path(f).read_text(encoding="utf-8-sig")) if f else "**Words:** 0",
+        inputs=txt_file,
+        outputs=word_count,
+        show_progress="hidden",
+    )
+
+    job = run.click(
+        synthesize,
+        [text, txt_file, ref, model_name, lang, limit, gap,
+         temperature, exaggeration, cfg, seed, fmt],
+        [audio, download, status],
+    )
     stop.click(None, cancels=[job])
 
 if __name__ == "__main__":
