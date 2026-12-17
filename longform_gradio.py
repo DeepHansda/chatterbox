@@ -20,6 +20,12 @@ WORK.mkdir(exist_ok=True)
 _loaded = {"name": None, "model": None, "voice": None}
 
 
+def keep_float32(model):
+    """NumPy 2 turns the loudness-normalised clip into float64; the model needs float32."""
+    original = model.norm_loudness
+    model.norm_loudness = lambda *a, **k: original(*a, **k).astype(np.float32)
+
+
 def load_model(name):
     """Keep one model in memory at a time."""
     if _loaded["name"] == name:
@@ -30,6 +36,7 @@ def load_model(name):
     if name.startswith(("Turbo", "Nano")):
         from chatterbox.tts_turbo import ChatterboxTurboTTS
         model = ChatterboxTurboTTS.from_pretrained(DEVICE, nano=name.startswith("Nano"))
+        keep_float32(model)
     elif name.startswith("Original"):
         from chatterbox.tts import ChatterboxTTS
         model = ChatterboxTTS.from_pretrained(DEVICE)
@@ -173,23 +180,24 @@ with gr.Blocks(title="Chatterbox Longform") as demo:
             txt_file = gr.File(label="Or upload .txt (overrides the box)",
                                file_types=[".txt"], type="filepath")
             ref = gr.Audio(label="Reference voice (10 s clean clip, optional)", type="filepath")
-        with gr.Column():
-            model_name = gr.Dropdown(MODELS, value=MODELS[0], label="Model")
-            lang = gr.Dropdown(LANGS, value="en", label="Language (Multilingual only)")
-            limit = gr.Slider(100, 500, 300, step=10, label="Max characters per chunk")
-            gap = gr.Slider(0, 1, 0.2, step=0.05, label="Pause between chunks (s)")
-            para_gap = gr.Slider(0, 3, 0.7, step=0.1, label="Pause between paragraphs (s)")
-            temperature = gr.Slider(0.1, 1.5, 0.8, step=0.05, label="Temperature")
-            exaggeration = gr.Slider(0.25, 2, 0.5, step=0.05,
-                                     label="Exaggeration (Original/Multilingual)")
-            cfg = gr.Slider(0.2, 1, 0.5, step=0.05, label="CFG weight (Original/Multilingual)")
-            seed = gr.Number(0, precision=0, label="Seed (0 = random)")
-            fmt = gr.Radio(["wav", "mp3"], value="wav", label="Format")
+            with gr.Accordion("Settings", open=False):
+                model_name = gr.Dropdown(MODELS, value=MODELS[0], label="Model")
+                lang = gr.Dropdown(LANGS, value="en", label="Language (Multilingual only)")
+                limit = gr.Slider(100, 500, 300, step=10, label="Max characters per chunk")
+                gap = gr.Slider(0, 1, 0.2, step=0.05, label="Pause between chunks (s)")
+                para_gap = gr.Slider(0, 3, 0.7, step=0.1, label="Pause between paragraphs (s)")
+                temperature = gr.Slider(0.1, 1.5, 0.8, step=0.05, label="Temperature")
+                exaggeration = gr.Slider(0.25, 2, 0.5, step=0.05,
+                                         label="Exaggeration (Original/Multilingual)")
+                cfg = gr.Slider(0.2, 1, 0.5, step=0.05, label="CFG weight (Original/Multilingual)")
+                seed = gr.Number(0, precision=0, label="Seed (0 = random)")
+                fmt = gr.Radio(["wav", "mp3"], value="wav", label="Format")
             run = gr.Button("Generate", variant="primary")
             stop = gr.Button("Stop")
-    audio = gr.Audio(label="Result", type="filepath")
-    download = gr.File(label="Download")
-    status = gr.Textbox(label="Status")
+        with gr.Column():
+            audio = gr.Audio(label="Result", type="filepath")
+            download = gr.File(label="Download")
+            status = gr.Textbox(label="Status", lines=3)
 
     job = run.click(synthesize, [text, txt_file, ref, model_name, lang, limit, gap, para_gap,
                                  temperature, exaggeration, cfg, seed, fmt],
